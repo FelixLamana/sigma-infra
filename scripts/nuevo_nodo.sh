@@ -13,7 +13,15 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "${BASE_DIR}/.env"
+ENV_FILE="${BASE_DIR}/.env"
+
+if [[ ! -f "$ENV_FILE" ]]; then
+  echo "[ERROR] No existe ${ENV_FILE}. Ejecuta antes sudo ./setup.sh" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC1090
+source "$ENV_FILE"
 
 NODE_ID="${1^^}"
 CENTRO="${2:-${SIGMA_CENTRO:-Centro Educativo SIGMA}}"
@@ -25,7 +33,6 @@ if [[ ! "$NODE_ID" =~ ^[A-Z0-9_-]{3,32}$ ]]; then
 fi
 
 MQTT_PASS="$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24)"
-PASSWD_FILE="${BASE_DIR}/mosquitto/config/passwd"
 ACL_FILE="${BASE_DIR}/mosquitto/config/acl.conf"
 
 # 1. Crear o actualizar usuario en Mosquitto passwd (respetando UID 1883)
@@ -43,7 +50,7 @@ topic write sigma/nodos/${NODE_ID}/telemetria
 topic write sigma/nodos/${NODE_ID}/offline
 EOF
   chown 1883:1883 "$ACL_FILE"
-  chmod 0644 "$ACL_FILE"
+  chmod 0600 "$ACL_FILE"
 fi
 
 # 3. Registrar nodo en TimescaleDB si está levantado
@@ -56,9 +63,9 @@ ON CONFLICT (node_id) DO NOTHING;
 SQL
 fi
 
-# 4. Recargar Mosquitto
+# 4. Recargar Mosquitto en caliente sin desconectar los nodos activos
 if docker ps --format '{{.Names}}' | grep -qx 'sigma_mosquitto'; then
-  docker restart sigma_mosquitto >/dev/null
+  docker kill -s HUP sigma_mosquitto >/dev/null
 fi
 
 # 5. Guardar registro local (excluido de Git)

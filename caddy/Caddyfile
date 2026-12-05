@@ -1,9 +1,13 @@
 {
-    email {$ADMIN_EMAIL}
-    acme_ca https://acme-v02.api.letsencrypt.org/directory
+	auto_https off
 }
 
-{$SIGMA_DOMAIN} {
-    encode gzip zstd
-    reverse_proxy grafana:3000
+:80 {
+	redir https://{host}{uri} permanent
+}
+
+:443 {
+	tls /certs/server.crt /certs/server.key
+	encode gzip zstd
+	reverse_proxy grafana:3000
 }

@@ -34,6 +34,7 @@ DB_DSN = (
 )
 
 MIN_VALID_EPOCH = 1700000000  # Noviembre 2023 (alineado con horaSincronizada() en Wifi.h)
+MAX_FUTURE_SKEW = 300         # Margen máximo de 5 min hacia el futuro para evitar chunks corruptos
 
 SQL_INSERT = """
 INSERT INTO telemetria (
@@ -56,6 +57,7 @@ VALUES (%s, %s, %s);
 """
 
 pool: ConnectionPool | None = None
+detener_servicio = False
 
 
 def parse_float(val):
@@ -70,7 +72,7 @@ def guardar_cuarentena(topic: str, payload: str, motivo: str) -> None:
         with pool.connection() as conn:
             conn.execute(SQL_CUARENTENA, (topic, payload, motivo))
     except Exception as exc:
-        log.error("No se pudo guardar en cuarentena (%s): %s", motivo, exc)
+        log.error("No se pudo guardar en cuarentena (%s): %s | payload=%s", motivo, exc, payload[:300])
 
 
 def parsear_trama(topic: str, payload: str) -> tuple[dict | None, str | None]:
@@ -143,6 +145,10 @@ def parsear_trama(topic: str, payload: str) -> tuple[dict | None, str | None]:
     if reg["node_id"] != node_id_topic:
         return None, f"node_id_mismatch({reg['node_id']}!={node_id_topic})"
 
+    ahora_epoch = int(time.time())
+    if ts_epoch > ahora_epoch + MAX_FUTURE_SKEW:
+        return None, f"timestamp_futuro({ts_epoch})"
+
     if ts_epoch < MIN_VALID_EPOCH:
         if origen == "offline":
             return None, f"offline_sin_ntp({ts_epoch})"
@@ -155,19 +161,34 @@ def parsear_trama(topic: str, payload: str) -> tuple[dict | None, str | None]:
     return reg, None
 
 
+def insertar_con_reintento(registro: dict, intentos: int = 3) -> None:
+    ultimo_error = None
+    for intento in range(1, intentos + 1):
+        try:
+            with pool.connection() as conn:
+                conn.execute(SQL_INSERT, registro)
+            return
+        except psycopg.OperationalError as exc:
+            ultimo_error = exc
+            log.warning("Fallo transitorio en TimescaleDB (intento %d/%d): %s", intento, intentos, exc)
+            time.sleep(0.5 * intento)
+    raise ultimo_error
+
+
 def on_connect(client, userdata, flags, reason_code, properties):
     if not reason_code.is_failure:
-        log.info("Conectado a Mosquitto (%s:%d). Suscribiendo tópicos SIGMA...", MQTT_HOST, MQTT_PORT)
+        log.info("Conectado a Mosquitto (%s:%d). Suscribiendo tópicos SIGMA (QoS 1)...", MQTT_HOST, MQTT_PORT)
         client.subscribe([
-            ("sigma/nodos/+/telemetria", 0),
-            ("sigma/nodos/+/offline", 0),
+            ("sigma/nodos/+/telemetria", 1),
+            ("sigma/nodos/+/offline", 1),
         ])
     else:
         log.error("Conexión MQTT rechazada: %s", reason_code)
 
 
 def on_disconnect(client, userdata, disconnect_flags, reason_code, properties):
-    log.warning("Desconectado de Mosquitto (reason=%s). Reintentando...", reason_code)
+    if not detener_servicio:
+        log.warning("Desconectado de Mosquitto (reason=%s). Reintentando...", reason_code)
 
 
 def on_message(client, userdata, msg):
@@ -180,8 +201,7 @@ def on_message(client, userdata, msg):
         return
 
     try:
-        with pool.connection() as conn:
-            conn.execute(SQL_INSERT, registro)
+        insertar_con_reintento(registro)
         log.info(
             "Ingestado [%s] nodo=%s ciclo=%d ts=%s spec_ok=%s",
             registro["origen"],
@@ -194,20 +214,22 @@ def on_message(client, userdata, msg):
         log.warning("Nodo no registrado en tabla 'nodos': %s", registro["node_id"])
         guardar_cuarentena(msg.topic, payload, f"nodo_no_registrado({registro['node_id']})")
     except Exception as exc:
-        log.error("Error insertando en TimescaleDB: %s", exc)
+        log.error("Error definitivo insertando en TimescaleDB (%s): %s | payload=%s", msg.topic, exc, payload[:300])
 
 
 def main():
-    global pool
+    global pool, detener_servicio
 
     log.info("Inicializando pool de conexiones a TimescaleDB...")
     pool = ConnectionPool(conninfo=DB_DSN, min_size=1, max_size=5, open=True)
     pool.wait(timeout=30.0)
     log.info("Conexión con TimescaleDB verificada.")
 
+    # clean_session=False + QoS 1: Mosquitto retiene mensajes durante reinicios breves del ingestor
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id="sigma_ingestor",
+        clean_session=False,
     )
     client.username_pw_set(MQTT_USER, MQTT_PASS)
     client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -216,22 +238,27 @@ def main():
     client.on_message = on_message
 
     def apagar(signum, frame):
+        global detener_servicio
+        detener_servicio = True
         log.info("Señal %s recibida. Cerrando ingestor limpiamente...", signum)
         client.disconnect()
-        if pool:
-            pool.close()
-        sys.exit(0)
 
     signal.signal(signal.SIGTERM, apagar)
     signal.signal(signal.SIGINT, apagar)
 
-    while True:
-        try:
-            client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
-            client.loop_forever()
-        except Exception as exc:
-            log.error("Error en bucle MQTT (%s). Reintentando en 5s...", exc)
-            time.sleep(5)
+    try:
+        while not detener_servicio:
+            try:
+                client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
+                client.loop_forever()
+            except Exception as exc:
+                if detener_servicio:
+                    break
+                log.error("Error en bucle MQTT (%s). Reintentando en 5s...", exc)
+                time.sleep(5)
+    finally:
+        if pool:
+            pool.close()
 
 
 if __name__ == "__main__":

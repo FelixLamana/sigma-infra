@@ -17,7 +17,13 @@ echo "============================================================"
 echo "  PROYECTO SIGMA - Instalador de Infraestructura Local (OE1)"
 echo "============================================================"
 
-# 1. Comprobar/Instalar Docker y Compose v2
+# 1. Comprobar/Instalar dependencias (Docker, Compose v2 y OpenSSL)
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "[1/7] Instalando OpenSSL..."
+  apt-get update -qq
+  apt-get install -y -qq openssl
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "[1/7] Docker no detectado. Instalando Docker Engine..."
   apt-get update -qq
@@ -32,19 +38,19 @@ if [[ -f ".env" ]]; then
   # shellcheck disable=SC1091
   source ".env"
   SIGMA_CENTRO="${SIGMA_CENTRO:-Centro Educativo SIGMA}"
+  SIGMA_LAN_IP="${SIGMA_LAN_IP:-$(hostname -I | awk '{print $1}')}"
   NUM_NODOS="${NUM_NODOS:-10}"
 else
-  echo "[2/7] Configuración inicial del centro educativo:"
+  DETECTED_IP="$(hostname -I | awk '{print $1}')"
+  echo "[2/7] Configuración inicial del centro educativo (modo LAN sin router):"
   read -rp "  Nombre del centro [Jesuitas Rioja]: " SIGMA_CENTRO
   SIGMA_CENTRO="${SIGMA_CENTRO:-Jesuitas Rioja}"
 
-  read -rp "  Dominio público (ej. jesuitasrioja.ddns.net): " SIGMA_DOMAIN
-  while [[ -z "$SIGMA_DOMAIN" ]]; do
-    read -rp "  El dominio no puede estar vacío: " SIGMA_DOMAIN
-  done
+  read -rp "  IP LAN de esta VM [${DETECTED_IP}]: " SIGMA_LAN_IP
+  SIGMA_LAN_IP="${SIGMA_LAN_IP:-$DETECTED_IP}"
 
-  read -rp "  Email para avisos Let's Encrypt [admin@jesuitasrioja.es]: " ADMIN_EMAIL
-  ADMIN_EMAIL="${ADMIN_EMAIL:-admin@jesuitasrioja.es}"
+  read -rp "  Dominio o IP principal de acceso a Grafana [${SIGMA_LAN_IP}]: " SIGMA_DOMAIN
+  SIGMA_DOMAIN="${SIGMA_DOMAIN:-$SIGMA_LAN_IP}"
 
   read -rp "  Número inicial de nodos a crear [10]: " NUM_NODOS
   NUM_NODOS="${NUM_NODOS:-10}"
@@ -55,8 +61,8 @@ else
 
   cat <<EOF > ".env"
 SIGMA_CENTRO="${SIGMA_CENTRO}"
+SIGMA_LAN_IP=${SIGMA_LAN_IP}
 SIGMA_DOMAIN=${SIGMA_DOMAIN}
-ADMIN_EMAIL=${ADMIN_EMAIL}
 TZ=Europe/Madrid
 NUM_NODOS=${NUM_NODOS}
 
@@ -93,7 +99,7 @@ EOF
   docker run --rm --user 0:0 \
     -v "${BASE_DIR}/mosquitto/config:/mosquitto/config" \
     eclipse-mosquitto:2 \
-    sh -c "mosquitto_passwd -b -c /mosquitto/config/passwd '${MQTT_INGESTOR_USER}' '${MQTT_INGESTOR_PASSWORD}' && chown 1883:1883 /mosquitto/config/passwd && chmod 0600 /mosquitto/config/passwd"
+    sh -c "mosquitto_passwd -b -c /mosquitto/config/passwd '${MQTT_INGESTOR_USER}' '${MQTT_INGESTOR_PASSWORD}'"
 
   : > "${BASE_DIR}/credenciales_nodos.txt"
   chmod 600 "${BASE_DIR}/credenciales_nodos.txt"
@@ -125,49 +131,37 @@ EOF
   done
 
   chown 1883:1883 "$PASSWD_FILE" "$ACL_FILE" "${BASE_DIR}/mosquitto/config/mosquitto.conf"
-  chmod 0600 "$PASSWD_FILE"
-  chmod 0644 "$ACL_FILE" "${BASE_DIR}/mosquitto/config/mosquitto.conf"
+  chmod 0600 "$PASSWD_FILE" "$ACL_FILE"
+  chmod 0644 "${BASE_DIR}/mosquitto/config/mosquitto.conf"
 else
   echo "[3/7] Fichero passwd existente detectado: se conservan usuarios y ACLs actuales."
 fi
 
-# 4. Bootstrap TLS con Caddy
-echo "[4/7] Levantando Caddy para emitir/verificar certificado Let's Encrypt (${SIGMA_DOMAIN})..."
-docker compose up -d caddy
-
-CADDY_CERT="/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${SIGMA_DOMAIN}/${SIGMA_DOMAIN}.crt"
-CERT_LISTO=0
-for intento in $(seq 1 30); do
-  if docker exec sigma_caddy test -f "$CADDY_CERT" 2>/dev/null; then
-    CERT_LISTO=1
-    break
-  fi
-  echo "  Esperando certificado Let's Encrypt (${intento}/30)..."
-  sleep 3
-done
-
-if [[ "$CERT_LISTO" -ne 1 ]]; then
-  echo "[ERROR] Caddy no pudo obtener el certificado para ${SIGMA_DOMAIN}." >&2
-  echo "        Comprueba: 1) DNS de ${SIGMA_DOMAIN} apunta a tu IP pública." >&2
-  echo "                   2) Puertos 80/TCP y 443/TCP redirigidos en el router a esta VM." >&2
-  echo "        Detalle: docker compose logs caddy" >&2
-  exit 1
-fi
-
+# 4. Generar/verificar PKI local TLS (Caddy + Mosquitto) sin dependencia de router
+echo "[4/7] Generando/verificando certificados TLS locales (CA SIGMA)..."
 chmod +x "${BASE_DIR}/scripts/sync_certs.sh" "${BASE_DIR}/scripts/nuevo_nodo.sh"
 "${BASE_DIR}/scripts/sync_certs.sh"
 
 # 5. Construir ingestor y levantar todo el stack
-echo "[5/7] Construyendo ingestor y levantando TimescaleDB, Mosquitto, Ingestor y Grafana..."
+echo "[5/7] Construyendo ingestor y levantando Caddy, TimescaleDB, Mosquitto, Ingestor y Grafana..."
 docker compose up -d --build
 
-echo "  Esperando a que TimescaleDB esté listo..."
-for intento in $(seq 1 30); do
-  if docker exec sigma_timescaledb pg_isready -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" >/dev/null 2>&1; then
+echo "  Esperando a que TimescaleDB y la tabla 'nodos' estén listos..."
+DB_LISTA=0
+for intento in $(seq 1 40); do
+  if docker exec sigma_timescaledb psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
+    "SELECT 1 FROM information_schema.tables WHERE table_name = 'nodos';" 2>/dev/null | grep -qx '1'; then
+    DB_LISTA=1
     break
   fi
   sleep 2
 done
+
+if [[ "$DB_LISTA" -ne 1 ]]; then
+  echo "[ERROR] TimescaleDB no terminó de inicializar la tabla 'nodos'." >&2
+  echo "        Detalle: docker compose logs timescaledb" >&2
+  exit 1
+fi
 
 # 6. Registrar nodos iniciales en la tabla 'nodos'
 echo "[6/7] Registrando los ${NUM_NODOS} nodos iniciales en TimescaleDB..."
@@ -181,8 +175,8 @@ ON CONFLICT (node_id) DO NOTHING;
 SQL
 done
 
-# 7. Programar sincronización periódica de certificados renovados (cron semanal)
-echo "[7/7] Configurando renovación automática de certificados para Mosquitto..."
+# 7. Programar comprobación periódica de renovación TLS (cron semanal)
+echo "[7/7] Configurando comprobación periódica de certificados TLS..."
 cat <<EOF > /etc/cron.d/sigma-sync-certs
 0 4 * * 1 root ${BASE_DIR}/scripts/sync_certs.sh >> /var/log/sigma-certs.log 2>&1
 EOF
@@ -190,12 +184,14 @@ chmod 644 /etc/cron.d/sigma-sync-certs
 
 echo ""
 echo "============================================================"
-echo "  DESPLIEGUE PROYECTO SIGMA COMPLETADO"
+echo "  DESPLIEGUE PROYECTO SIGMA COMPLETADO (MODO LAN TLS)"
 echo "============================================================"
 echo "  Grafana HTTPS : https://${SIGMA_DOMAIN}"
+echo "  IP LAN VM     : https://${SIGMA_LAN_IP}"
 echo "  Usuario Admin : ${GF_ADMIN_USER}"
 echo "  Password Admin: ${GF_ADMIN_PASSWORD}"
-echo "  Broker MQTTS  : ${SIGMA_DOMAIN}:8883 (TLS 1.2+)"
+echo "  Broker MQTTS  : ${SIGMA_LAN_IP}:8883 (TLS 1.2+)"
+echo "  CA Raíz ESP32 : ${BASE_DIR}/mosquitto/certs/ca.crt"
 echo "  Credenciales  : ${BASE_DIR}/credenciales_nodos.txt"
 echo "============================================================"
 docker compose ps

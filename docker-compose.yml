@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   # ---------------------------------------------------------------------------
-  # 1. Proxy inverso HTTPS y gestor automático de certificados Let's Encrypt
+  # 1. Proxy inverso HTTPS (TLS con PKI local SIGMA, sin dependencia de router)
   # ---------------------------------------------------------------------------
   caddy:
     image: caddy:2-alpine
@@ -17,11 +17,10 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      SIGMA_DOMAIN: ${SIGMA_DOMAIN}
-      ADMIN_EMAIL: ${ADMIN_EMAIL}
       TZ: ${TZ}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./mosquitto/certs:/certs:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
