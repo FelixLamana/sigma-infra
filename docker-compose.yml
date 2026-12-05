@@ -1,0 +1,142 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Proxy inverso HTTPS y gestor automático de certificados Let's Encrypt
+  # ---------------------------------------------------------------------------
+  caddy:
+    image: caddy:2-alpine
+    container_name: sigma_caddy
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SIGMA_DOMAIN: ${SIGMA_DOMAIN}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      TZ: ${TZ}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - sigma_net
+
+  # ---------------------------------------------------------------------------
+  # 2. Broker MQTT (1883 solo interno para ingestor / 8883 MQTTS externo)
+  # ---------------------------------------------------------------------------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: sigma_mosquitto
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "8883:8883"
+      # SOLO durante pruebas si los ESP32 aún tienen USAR_MQTTS_TLS 0:
+      # - "1883:1883"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+      - ./mosquitto/certs:/mosquitto/certs:ro
+    networks:
+      - sigma_net
+
+  # ---------------------------------------------------------------------------
+  # 3. Base de datos de series temporales (PostgreSQL 16 + TimescaleDB)
+  # ---------------------------------------------------------------------------
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: sigma_timescaledb
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - sigma_net
+
+  # ---------------------------------------------------------------------------
+  # 4. Ingestor ETL Python (JSON tiempo real + CSV offline -> TimescaleDB)
+  # ---------------------------------------------------------------------------
+  ingestor:
+    build:
+      context: ./ingestor
+      dockerfile: Dockerfile
+    container_name: sigma_ingestor
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USER: ${MQTT_INGESTOR_USER}
+      MQTT_PASSWORD: ${MQTT_INGESTOR_PASSWORD}
+      DB_HOST: timescaledb
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB}
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ}
+    networks:
+      - sigma_net
+
+  # ---------------------------------------------------------------------------
+  # 5. Plataforma de visualización y alertas (Grafana OSS)
+  # ---------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: sigma_grafana
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_ADMIN_PASSWORD}
+      GF_SERVER_ROOT_URL: https://${SIGMA_DOMAIN}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      TZ: ${TZ}
+      # Variables para el aprovisionamiento automático del datasource
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - sigma_net
+
+networks:
+  sigma_net:
+    name: sigma_net
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  mosquitto_data:
+  mosquitto_log:
+  pg_data:
+  grafana_data:

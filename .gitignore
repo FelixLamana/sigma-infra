@@ -1,0 +1,7 @@
+.env
+credenciales_nodos.txt
+mosquitto/config/passwd
+mosquitto/config/acl.conf
+mosquitto/certs/
+__pycache__/
+*.pyc

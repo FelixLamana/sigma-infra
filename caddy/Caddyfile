@@ -1,0 +1,9 @@
+{
+    email {$ADMIN_EMAIL}
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+{$SIGMA_DOMAIN} {
+    encode gzip zstd
+    reverse_proxy grafana:3000
+}

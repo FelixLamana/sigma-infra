@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: "SIGMA Dashboards"
+    orgId: 1
+    folder: "Proyecto SIGMA"
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
