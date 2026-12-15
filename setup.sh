@@ -183,25 +183,9 @@ cat <<EOF > /etc/cron.d/sigma-sync-certs
 EOF
 chmod 644 /etc/cron.d/sigma-sync-certs
 
-echo ""
-echo "============================================================"
-echo "  DESPLIEGUE PROYECTO SIGMA COMPLETADO (MODO LAN TLS)"
-echo "============================================================"
-echo "  Grafana HTTPS : https://${SIGMA_DOMAIN}"
-echo "  IP LAN VM     : https://${SIGMA_LAN_IP}"
-echo "  Usuario Admin : ${GF_ADMIN_USER}"
-echo "  Password Admin: ${GF_ADMIN_PASSWORD}"
-echo "  Broker MQTTS  : ${SIGMA_LAN_IP}:8883 (TLS 1.2+)"
-echo "  CA Raíz ESP32 : ${BASE_DIR}/mosquitto/certs/ca.crt"
-echo "  Credenciales  : ${BASE_DIR}/credenciales_nodos.txt"
-echo "============================================================"
-docker compose ps
-
 # 8. Devolver propiedad del repositorio al usuario que invocó sudo (preservando UID 1883 de Mosquitto)
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
   chown -R "${SUDO_USER}:${SUDO_USER}" "$BASE_DIR"
-
-  # Restaurar propiedad y permisos estrictos del contenedor eclipse-mosquitto (UID/GID 1883)
   chown -R 1883:1883 "${BASE_DIR}/mosquitto/config" "${BASE_DIR}/mosquitto/certs" \
                      "${BASE_DIR}/mosquitto/data" "${BASE_DIR}/mosquitto/log" 2>/dev/null || true
   chmod 0600 "${BASE_DIR}/mosquitto/config/passwd" "${BASE_DIR}/mosquitto/config/acl.conf" 2>/dev/null || true
@@ -209,3 +193,17 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
   chmod 0600 "${BASE_DIR}"/mosquitto/certs/*.key 2>/dev/null || true
   chmod 0644 "${BASE_DIR}"/mosquitto/certs/*.crt 2>/dev/null || true
 fi
+
+echo ""
+echo "============================================================"
+echo "  DESPLIEGUE PROYECTO SIGMA COMPLETADO (TLS EXTERNO)"
+echo "============================================================"
+echo "  Grafana HTTPS : https://${SIGMA_DOMAIN}"
+echo "  IP LAN VM     : https://${SIGMA_LAN_IP}"
+echo "  Usuario Admin : ${GF_ADMIN_USER}"
+echo "  Password Admin: ${GF_ADMIN_PASSWORD}"
+echo "  Broker MQTTS  : ${SIGMA_DOMAIN}:8883 (TLS 1.2+)"
+echo "  CA Raíz ESP32 : ${BASE_DIR}/mosquitto/certs/ca.crt"
+echo "  Credenciales  : ${BASE_DIR}/credenciales_nodos.txt"
+echo "============================================================"
+docker compose ps
