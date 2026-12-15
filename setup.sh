@@ -122,11 +122,19 @@ topic write sigma/nodos/${NODE_ID}/telemetria
 topic write sigma/nodos/${NODE_ID}/offline
 EOF
 
+# Si el dominio externo difiere de la IP LAN, exportarla como respaldo automático
+    FALLBACK_HOST=""
+    if [[ "$SIGMA_DOMAIN" != "$SIGMA_LAN_IP" ]]; then
+      FALLBACK_HOST="$SIGMA_LAN_IP"
+    fi
+    
     cat <<EOF >> "${BASE_DIR}/credenciales_nodos.txt"
 # --- ${NODE_ID} ---
-#define SIGMA_NODE_ID "${NODE_ID}"
-#define MQTT_USER     "${MQTT_USER}"
-#define MQTT_PASS     "${MQTT_PASS}"
+#define SIGMA_NODE_ID        "${NODE_ID}"
+#define MQTT_SERVER          "${SIGMA_DOMAIN}"
+#define MQTT_SERVER_FALLBACK "${FALLBACK_HOST}"
+#define MQTT_USER            "${MQTT_USER}"
+#define MQTT_PASS            "${MQTT_PASS}"
 
 EOF
   done
