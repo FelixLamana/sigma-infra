@@ -1,7 +1,23 @@
+# Variables de entorno y credenciales autogeneradas
 .env
 credenciales_nodos.txt
+
+# Archivos generados por setup.sh y PKI local (NUNCA subir claves privadas)
 mosquitto/config/passwd
 mosquitto/config/acl.conf
-mosquitto/certs/
+mosquitto/certs/*
+!mosquitto/certs/.gitkeep
+
+# Datos y logs en tiempo de ejecución
+mosquitto/data/*
+!mosquitto/data/.gitkeep
+mosquitto/log/*
+!mosquitto/log/.gitkeep
+
+# Respaldos, temporales y volcados de pruebas
+*.bak
+*.dump
+*.log
+*.csv
 __pycache__/
 *.pyc
