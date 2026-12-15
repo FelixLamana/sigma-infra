@@ -39,18 +39,19 @@ if [[ -f ".env" ]]; then
   source ".env"
   SIGMA_CENTRO="${SIGMA_CENTRO:-Centro Educativo SIGMA}"
   SIGMA_LAN_IP="${SIGMA_LAN_IP:-$(hostname -I | awk '{print $1}')}"
+  SIGMA_DOMAIN="${SIGMA_DOMAIN:-jesuitasrioja.ddns.net}"
   NUM_NODOS="${NUM_NODOS:-10}"
 else
   DETECTED_IP="$(hostname -I | awk '{print $1}')"
-  echo "[2/7] Configuración inicial del centro educativo (modo LAN sin router):"
+  echo "[2/7] Configuración inicial del centro educativo (modo externo TLS):"
   read -rp "  Nombre del centro [Jesuitas Rioja]: " SIGMA_CENTRO
   SIGMA_CENTRO="${SIGMA_CENTRO:-Jesuitas Rioja}"
 
   read -rp "  IP LAN de esta VM [${DETECTED_IP}]: " SIGMA_LAN_IP
   SIGMA_LAN_IP="${SIGMA_LAN_IP:-$DETECTED_IP}"
 
-  read -rp "  Dominio o IP principal de acceso a Grafana [${SIGMA_LAN_IP}]: " SIGMA_DOMAIN
-  SIGMA_DOMAIN="${SIGMA_DOMAIN:-$SIGMA_LAN_IP}"
+  read -rp "  Dominio DDNS o IP principal de acceso externo [jesuitasrioja.ddns.net]: " SIGMA_DOMAIN
+  SIGMA_DOMAIN="${SIGMA_DOMAIN:-jesuitasrioja.ddns.net}"
 
   read -rp "  Número inicial de nodos a crear [10]: " NUM_NODOS
   NUM_NODOS="${NUM_NODOS:-10}"
