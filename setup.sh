@@ -195,3 +195,16 @@ echo "  CA Raíz ESP32 : ${BASE_DIR}/mosquitto/certs/ca.crt"
 echo "  Credenciales  : ${BASE_DIR}/credenciales_nodos.txt"
 echo "============================================================"
 docker compose ps
+
+# 8. Devolver propiedad del repositorio al usuario que invocó sudo (preservando UID 1883 de Mosquitto)
+if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  chown -R "${SUDO_USER}:${SUDO_USER}" "$BASE_DIR"
+
+  # Restaurar propiedad y permisos estrictos del contenedor eclipse-mosquitto (UID/GID 1883)
+  chown -R 1883:1883 "${BASE_DIR}/mosquitto/config" "${BASE_DIR}/mosquitto/certs" \
+                     "${BASE_DIR}/mosquitto/data" "${BASE_DIR}/mosquitto/log" 2>/dev/null || true
+  chmod 0600 "${BASE_DIR}/mosquitto/config/passwd" "${BASE_DIR}/mosquitto/config/acl.conf" 2>/dev/null || true
+  chmod 0644 "${BASE_DIR}/mosquitto/config/mosquitto.conf" 2>/dev/null || true
+  chmod 0600 "${BASE_DIR}"/mosquitto/certs/*.key 2>/dev/null || true
+  chmod 0644 "${BASE_DIR}"/mosquitto/certs/*.crt 2>/dev/null || true
+fi
