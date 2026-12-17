@@ -105,7 +105,7 @@ EOF
   : > "${BASE_DIR}/credenciales_nodos.txt"
   chmod 600 "${BASE_DIR}/credenciales_nodos.txt"
 
-  for i in $(seq -w 1 "$NUM_NODOS"); do
+  for i in $(seq -f "%02g" 1 "$NUM_NODOS"); do
     NODE_ID="SIGMA_NODE_${i}"
     MQTT_USER="sigma_node_${i}"
     MQTT_PASS="$(gen_secret)"
@@ -174,7 +174,7 @@ fi
 
 # 6. Registrar nodos iniciales en la tabla 'nodos'
 echo "[6/7] Registrando los ${NUM_NODOS} nodos iniciales en TimescaleDB..."
-for i in $(seq -w 1 "$NUM_NODOS"); do
+for i in $(seq -f "%02g" 1 "$NUM_NODOS"); do
   NODE_ID="SIGMA_NODE_${i}"
   docker exec -i sigma_timescaledb psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
     -v node_id="${NODE_ID}" -v centro="${SIGMA_CENTRO}" <<'SQL' >/dev/null
