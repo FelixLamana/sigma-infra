@@ -163,7 +163,7 @@ mkdir -p "$GF_DS_PROV_DIR" "$GF_DASH_PROV_DIR" "$GF_DASH_DIR"
 
 # ¡OJO! El delimitador va entre comillas simples ('EOF') para NO expandir las variables
 # y evitar que POSTGRES_PASSWORD quede escrito en texto plano dentro del YAML.
-if [[ ! -f "$GF_DS_FILE" ]]; then
+if [[ -z "$(find "$GF_DS_PROV_DIR" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]]; then
   cat <<'EOF' > "$GF_DS_FILE"
 apiVersion: 1
 
@@ -187,7 +187,13 @@ EOF
   echo "  -> Creado ${GF_DS_FILE} (referencia variables de entorno)."
 fi
 
-if [[ ! -f "$GF_DASH_PROV_FILE" ]]; then
+DEFAULT_DS_COUNT="$({ grep -rE '^[[:space:]]*isDefault:[[:space:]]*true([[:space:]]|#|$)' "$GF_DS_PROV_DIR" --include='*.yaml' --include='*.yml' 2>/dev/null || true; } | wc -l | tr -d ' ')"
+if [[ "$DEFAULT_DS_COUNT" -gt 1 ]]; then
+  echo "[ERROR] Hay ${DEFAULT_DS_COUNT} datasources con 'isDefault: true' en ${GF_DS_PROV_DIR}." >&2
+  exit 1
+fi
+
+if [[ -z "$(find "$GF_DASH_PROV_DIR" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]]; then
   cat <<'EOF' > "$GF_DASH_PROV_FILE"
 apiVersion: 1
 
