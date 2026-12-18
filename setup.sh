@@ -25,7 +25,7 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "[1/7] Docker no detectado. Instalando Docker Engine..."
+  echo "[1/8] Docker no detectado. Instalando Docker Engine..."
   apt-get update -qq
   apt-get install -y -qq ca-certificates curl gnupg openssl
   curl -fsSL https://get.docker.com | sh
@@ -34,7 +34,7 @@ docker compose version >/dev/null
 
 # 2. Configurar .env de forma idempotente
 if [[ -f ".env" ]]; then
-  echo "[2/7] Archivo .env detectado: se conservan las credenciales existentes."
+  echo "[2/8] Archivo .env detectado: se conservan las credenciales existentes."
   # shellcheck disable=SC1091
   source ".env"
   SIGMA_CENTRO="${SIGMA_CENTRO:-Centro Educativo SIGMA}"
@@ -88,7 +88,7 @@ PASSWD_FILE="${BASE_DIR}/mosquitto/config/passwd"
 ACL_FILE="${BASE_DIR}/mosquitto/config/acl.conf"
 
 if [[ ! -f "$PASSWD_FILE" ]]; then
-  echo "[3/7] Generando usuarios MQTT, ACLs y credenciales para ${NUM_NODOS} nodos..."
+  echo "[3/8] Generando usuarios MQTT, ACLs y credenciales para ${NUM_NODOS} nodos..."
 
   cat <<EOF > "$ACL_FILE"
 # Usuario interno del ingestor Python (lectura de toda la flota)
@@ -143,16 +143,82 @@ EOF
   chmod 0600 "$PASSWD_FILE" "$ACL_FILE"
   chmod 0644 "${BASE_DIR}/mosquitto/config/mosquitto.conf"
 else
-  echo "[3/7] Fichero passwd existente detectado: se conservan usuarios y ACLs actuales."
+  echo "[3/8] Fichero passwd existente detectado: se conservan usuarios y ACLs actuales."
 fi
 
 # 4. Generar/verificar PKI local TLS (Caddy + Mosquitto) sin dependencia de router
-echo "[4/7] Generando/verificando certificados TLS locales (CA SIGMA)..."
+echo "[4/8] Generando/verificando certificados TLS locales (CA SIGMA)..."
 chmod +x "${BASE_DIR}/scripts/sync_certs.sh" "${BASE_DIR}/scripts/nuevo_nodo.sh"
 "${BASE_DIR}/scripts/sync_certs.sh"
 
-# 5. Construir ingestor y levantar todo el stack
-echo "[5/7] Construyendo ingestor y levantando Caddy, TimescaleDB, Mosquitto, Ingestor y Grafana..."
+# 5. Aprovisionar Grafana (DataSource + proveedor de dashboards) si aún no existen
+echo "[5/8] Verificando aprovisionamiento de Grafana (TimescaleDB + dashboards)..."
+GF_DS_PROV_DIR="${BASE_DIR}/grafana/provisioning/datasources"
+GF_DASH_PROV_DIR="${BASE_DIR}/grafana/provisioning/dashboards"
+GF_DASH_DIR="${BASE_DIR}/grafana/dashboards"
+GF_DS_FILE="${GF_DS_PROV_DIR}/timescaledb.yaml"
+GF_DASH_PROV_FILE="${GF_DASH_PROV_DIR}/dashboards.yaml"
+
+mkdir -p "$GF_DS_PROV_DIR" "$GF_DASH_PROV_DIR" "$GF_DASH_DIR"
+
+# ¡OJO! El delimitador va entre comillas simples ('EOF') para NO expandir las variables
+# y evitar que POSTGRES_PASSWORD quede escrito en texto plano dentro del YAML.
+if [[ ! -f "$GF_DS_FILE" ]]; then
+  cat <<'EOF' > "$GF_DS_FILE"
+apiVersion: 1
+
+datasources:
+  - name: TimescaleDB-SIGMA
+    type: postgres
+    uid: sigma-timescaledb
+    access: proxy
+    url: timescaledb:5432
+    user: ${POSTGRES_USER}
+    isDefault: true
+    editable: false
+    jsonData:
+      database: ${POSTGRES_DB}
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: true
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD}
+EOF
+  echo "  -> Creado ${GF_DS_FILE} (referencia variables de entorno)."
+fi
+
+if [[ ! -f "$GF_DASH_PROV_FILE" ]]; then
+  cat <<'EOF' > "$GF_DASH_PROV_FILE"
+apiVersion: 1
+
+providers:
+  - name: "SIGMA Dashboards"
+    orgId: 1
+    folder: "SIGMA"
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
+EOF
+  echo "  -> Creado ${GF_DASH_PROV_FILE}."
+fi
+
+# Grafana se ejecuta como UID 472: directorios 0755 y YAML/JSON 0644 (sin secretos)
+find "$GF_DS_PROV_DIR" "$GF_DASH_PROV_DIR" "$GF_DASH_DIR" -type d -exec chmod 0755 {} +
+find "$GF_DS_PROV_DIR" "$GF_DASH_PROV_DIR" "$GF_DASH_DIR" -type f -exec chmod 0644 {} +
+
+GF_DASH_COUNT="$(find "$GF_DASH_DIR" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')"
+if [[ "$GF_DASH_COUNT" -eq 0 ]]; then
+  echo "  [AVISO] No hay archivos .json en grafana/dashboards/. Grafana arrancará con la BBDD conectada pero sin paneles."
+else
+  echo "  -> ${GF_DASH_COUNT} dashboard(s) JSON listos para precarga en carpeta 'SIGMA'."
+fi
+
+# 6. Construir ingestor y levantar todo el stack
+echo "[6/8] Construyendo ingestor y levantando Caddy, TimescaleDB, Mosquitto, Ingestor y Grafana..."
 docker compose up -d --build
 
 echo "  Esperando a que TimescaleDB y la tabla 'nodos' estén listos..."
@@ -172,8 +238,8 @@ if [[ "$DB_LISTA" -ne 1 ]]; then
   exit 1
 fi
 
-# 6. Registrar nodos iniciales en la tabla 'nodos'
-echo "[6/7] Registrando los ${NUM_NODOS} nodos iniciales en TimescaleDB..."
+# 7. Registrar nodos iniciales en la tabla 'nodos'
+echo "[7/8] Registrando los ${NUM_NODOS} nodos iniciales en TimescaleDB..."
 for i in $(seq -f "%02g" 1 "$NUM_NODOS"); do
   NODE_ID="SIGMA_NODE_${i}"
   docker exec -i sigma_timescaledb psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
@@ -184,8 +250,8 @@ ON CONFLICT (node_id) DO NOTHING;
 SQL
 done
 
-# 7. Programar comprobación periódica de renovación TLS (cron semanal)
-echo "[7/7] Configurando comprobación periódica de certificados TLS..."
+# 8. Programar comprobación periódica de renovación TLS (cron semanal)
+echo "[8/8] Configurando comprobación periódica de certificados TLS..."
 cat <<EOF > /etc/cron.d/sigma-sync-certs
 0 4 * * 1 root ${BASE_DIR}/scripts/sync_certs.sh >> /var/log/sigma-certs.log 2>&1
 EOF
@@ -200,6 +266,8 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
   chmod 0644 "${BASE_DIR}/mosquitto/config/mosquitto.conf" 2>/dev/null || true
   chmod 0600 "${BASE_DIR}"/mosquitto/certs/*.key 2>/dev/null || true
   chmod 0644 "${BASE_DIR}"/mosquitto/certs/*.crt 2>/dev/null || true
+  find "${BASE_DIR}/grafana/provisioning" "${BASE_DIR}/grafana/dashboards" -type d -exec chmod 0755 {} + 2>/dev/null || true
+  find "${BASE_DIR}/grafana/provisioning" "${BASE_DIR}/grafana/dashboards" -type f -exec chmod 0644 {} + 2>/dev/null || true
 fi
 
 echo ""
@@ -213,5 +281,9 @@ echo "  Password Admin: ${GF_ADMIN_PASSWORD}"
 echo "  Broker MQTTS  : ${SIGMA_DOMAIN}:8883 (TLS 1.2+)"
 echo "  CA Raíz ESP32 : ${BASE_DIR}/mosquitto/certs/ca.crt"
 echo "  Credenciales  : ${BASE_DIR}/credenciales_nodos.txt"
+echo "  Dashboards    : ${GF_DASH_COUNT} archivo(s) en ${GF_DASH_DIR}"
 echo "============================================================"
 docker compose ps
+sudo cat .env
+sudo cat ${BASE_DIR}/mosquitto/certs/ca.crt
+sudo cat ${BASE_DIR}/credenciales_nodos.txt
